@@ -2,7 +2,7 @@ name: Windows x64 build
 
 on:
   push:
-    branches: [ "build" ]
+    branches: [ "public-live-preview" ]
 
 permissions:
   contents: read
