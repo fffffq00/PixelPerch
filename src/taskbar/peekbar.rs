@@ -14,6 +14,9 @@ use crate::log;
 /// Looks whether the pointer has left the previews and their button.
 pub(super) const TIMER_PEEK: usize = 6;
 const PEEK_MS: u32 = 120;
+/// Shows a full-size window picture only after the pointer rests on a card.
+pub(super) const TIMER_LIVE: usize = 20;
+const LIVE_MS: u32 = 130;
 /// Waits on a button crossed on the way to the previews.
 pub(super) const TIMER_AIM: usize = 10;
 /// How long the pointer must stay on it for its previews to show.
@@ -88,6 +91,9 @@ impl Host {
         let of = PeekOf { key: &key, bar: i, anchor, monitor: &mon, side: self.side, windows };
         match Peek::open(&self.dev, &self.theme, of) {
             Ok(p) => {
+                if let Some(old) = self.peek.as_ref() {
+                    self.kill_peek_timers(old.bar);
+                }
                 self.draw_peek(&p);
                 p.show();
                 self.peek = Some(p);
@@ -112,11 +118,39 @@ impl Host {
 
     pub(super) fn close_peek(&mut self) {
         let Some(p) = self.peek.take() else { return };
+        self.kill_peek_timers(p.bar);
         // The dock stayed as it was for them (see `on_bar_left`).
         let left = self.bars.get(p.bar).is_some_and(|b| !pointer_in(b.rect));
         if left && self.hover.is_none() {
             self.move_lens(p.bar, None);
             self.bars[p.bar].show_hover(None, &self.theme);
+        }
+    }
+
+    fn kill_peek_timers(&self, bar: usize) {
+        if let Some(b) = self.bars.get(bar) {
+            unsafe {
+                let _ = KillTimer(Some(b.hwnd), TIMER_PEEK);
+                let _ = KillTimer(Some(b.hwnd), TIMER_LIVE);
+            }
+        }
+    }
+
+    /// Drops the popup and its DWM thumbnails without changing dock hover.
+    pub(super) fn clear_peek(&mut self) {
+        let Some(p) = self.peek.take() else { return };
+        self.kill_peek_timers(p.bar);
+    }
+
+    /// A foreground change should not leave the desktop covered by a preview.
+    pub(super) fn clear_live_preview(&mut self) {
+        let Some(p) = &mut self.peek else { return };
+        p.pending_live = None;
+        p.hide_live();
+        if let Some(bar) = self.bars.get(p.bar) {
+            unsafe {
+                let _ = KillTimer(Some(bar.hwnd), TIMER_LIVE);
+            }
         }
     }
 
@@ -202,11 +236,37 @@ impl Host {
         self.close_peek();
     }
 
+    pub(super) fn on_live_timer(&mut self, i: usize) {
+        unsafe {
+            let _ = KillTimer(Some(self.bars[i].hwnd), TIMER_LIVE);
+        }
+        if !self.cfg.live_preview {
+            self.clear_live_preview();
+            return;
+        }
+        let Some(p) = &mut self.peek else { return };
+        let Some(index) = p.pending_live else { return };
+        let mut cursor = POINT::default();
+        if !unsafe { GetCursorPos(&mut cursor) }.is_ok()
+            || !p.rect.contains(cursor.x, cursor.y)
+            || p.live_target(cursor.x - p.rect.left, cursor.y - p.rect.top) != Some(index)
+        {
+            p.pending_live = None;
+            p.hide_live();
+            return;
+        }
+        if !p.live_shows(index) {
+            p.show_live(index, self.bars[i].hwnd);
+        }
+    }
+
     /// Messages for the previews' window.
     pub(super) fn on_peek(&mut self, msg: u32, lp: LPARAM) -> Option<LRESULT> {
         let theme = self.theme.clone();
         let p = self.peek.as_mut()?;
         let (x, y) = point(lp);
+        let bar = p.bar;
+        let mut live_change = None;
         match msg {
             WM_MOUSEMOVE => {
                 if !p.tracking {
@@ -219,6 +279,16 @@ impl Host {
                     p.show_hover(&theme);
                     self.draw_peek(self.peek.as_ref()?);
                 }
+                if self.cfg.live_preview {
+                    let target = p.live_target(x, y);
+                    if target != p.pending_live {
+                        p.pending_live = target;
+                        live_change = Some(target);
+                    }
+                } else if p.pending_live.is_some() {
+                    p.pending_live = None;
+                    live_change = Some(None);
+                }
             }
             WM_MOUSELEAVE => {
                 p.tracking = false;
@@ -226,9 +296,13 @@ impl Host {
                 p.pressed = None;
                 p.show_hover(&theme);
                 self.draw_peek(self.peek.as_ref()?);
+                p.pending_live = None;
+                live_change = Some(None);
             }
             WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
                 p.pressed = p.hit(x, y).map(|hit| (hit, msg == WM_MBUTTONDOWN));
+                p.pending_live = None;
+                live_change = Some(None);
             }
             WM_LBUTTONUP | WM_MBUTTONUP => {
                 let hit = p.hit(x, y);
@@ -258,6 +332,22 @@ impl Host {
                 }
             }
             _ => return None,
+        }
+        if let Some(target) = live_change {
+            if let Some(index) = target {
+                if !self.peek.as_ref()?.live_shows(index) {
+                    unsafe {
+                        SetTimer(Some(self.bars[bar].hwnd), TIMER_LIVE, LIVE_MS, None);
+                    }
+                }
+            } else {
+                unsafe {
+                    let _ = KillTimer(Some(self.bars[bar].hwnd), TIMER_LIVE);
+                }
+                if let Some(p) = &mut self.peek {
+                    p.hide_live();
+                }
+            }
         }
         Some(LRESULT(0))
     }

@@ -667,6 +667,8 @@ pub struct TaskbarCfg {
     /// Draw our bars over Windows' taskbar without hiding it or taking over
     /// its jobs: for checking the look only.
     pub preview: bool,
+    /// Show a live, full-size picture when a dock preview is hovered.
+    pub live_preview: bool,
     pub monitors: BarMonitors,
     pub shape: BarShape,
     pub edge: BarEdge,
@@ -754,6 +756,7 @@ impl Default for TaskbarCfg {
         Self {
             enabled: false,
             preview: false,
+            live_preview: true,
             monitors: BarMonitors::All,
             shape: BarShape::Notch,
             edge: BarEdge::Auto,
@@ -1352,6 +1355,13 @@ speed = \"quick\"
         assert_eq!(parse("").unwrap().taskbar.tray, BarMonitors::Primary);
         assert_eq!(parse("[taskbar]\ntray = \"all\"\n").unwrap().taskbar.tray, BarMonitors::All);
         assert_eq!(parse("[taskbar]\ntray = \"primary\"\n").unwrap().taskbar.tray, BarMonitors::Primary);
+    }
+
+    #[test]
+    fn live_window_previews_are_enabled_by_default_and_can_be_disabled() {
+        assert!(TaskbarCfg::default().live_preview);
+        assert!(parse("").unwrap().taskbar.live_preview);
+        assert!(!parse("[taskbar]\nlive_preview = false").unwrap().taskbar.live_preview);
     }
 
     #[test]

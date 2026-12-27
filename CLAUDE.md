@@ -231,6 +231,8 @@ copies ask the newest release for `update-arm64.json`.
   its window gives Windows (`relaunch.rs`).
 - `[taskbar] preview = true` draws the dock over Windows' taskbar without
   hiding it. Use that to look at changes.
+- Hovering a dock thumbnail shows a debounced, click-through live preview on
+  the desktop. `[taskbar] live_preview = false` turns it off.
 - **Icons on hover**: some apps ship another drawing for large sizes
   (DBeaver). The zoom takes the largest size with the dock icon's outline,
   else that icon made larger (`icons::zoom_pixels`); `audit_icon_sizes_match`
@@ -415,16 +417,15 @@ it.
 - **Contributors' PRs are run locally and tried by the owner before merging.**
   A Calculator tab (#77) and Tidy desktop (#52) stay open until users ask:
   the tab row is full enough, and Windows and Search already cover sums.
-- **Declined in December 2026:** hover previews on the real desktop (Aero Peek,
-  #75), more dock shortcuts and a default tab (#105: they make it messy), a
-  Fences-style organiser (#106), and starting before
+- **Declined in December 2026:** more dock shortcuts and a default tab (#105:
+  they make it messy), a Fences-style organiser (#106), and starting before
   Windows' own startup list (#109: it needs administrator rights). Files in
   `package\` that sign or pack never come from a pull request.
   Also: a password for Notes (#125), a widget ecosystem (#126), dots for apps
   with several windows (#129), a Task View button (#132), moving the island or
   CPU and memory on it (#133), app folders (#134), Windows' own right-click menu
-  (#138) and lyrics from NetEase (#141). Asked again and still no: Aero Peek
-  (#165, #216, #238), moving the island (#169, #245).
+  (#138) and lyrics from NetEase (#141). Asked again and still no: moving the
+  island (#169, #245).
 - **Also declined since 1.3.0:** dragging tray icons, or writing Windows' own
   tray settings (#168, #251); watching tray icons for blinking (#252); folders or
   tabs of apps in the island (an app drawer again); wallpapers that change more
