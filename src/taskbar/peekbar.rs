@@ -109,6 +109,14 @@ fn click_action(pressed: Option<(PeekHit, bool)>, hit: Option<PeekHit>, middle: 
     }
 }
 
+fn press_live_event(hit: Option<PeekHit>, middle: bool) -> Option<LivePointerEvent> {
+    if middle || matches!(hit, Some(PeekHit::Close(_))) {
+        Some(LivePointerEvent::Hide)
+    } else {
+        None
+    }
+}
+
 impl Host {
     /// Opens the previews of app `g` beside its button on dock `i`. Whether
     /// it did: an app without windows, or with too many, has none.
@@ -412,8 +420,10 @@ impl Host {
             }
             WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
                 let p = self.peek.as_mut()?;
-                p.pressed = p.hit(x, y).map(|hit| (hit, msg == WM_MBUTTONDOWN));
-                live_change = Some(LivePointerEvent::Hide);
+                let hit = p.hit(x, y);
+                let middle = msg == WM_MBUTTONDOWN;
+                p.pressed = hit.map(|hit| (hit, middle));
+                live_change = press_live_event(hit, middle);
             }
             WM_LBUTTONUP | WM_MBUTTONUP => {
                 let action = {
@@ -469,6 +479,20 @@ mod tests {
         assert_eq!(click_action(Some((image, false)), Some(x), false), None);
         assert_eq!(click_action(Some((x, false)), Some(PeekHit::Close(0)), false), None);
         assert_eq!(click_action(None, Some(x), false), None);
+    }
+
+    #[test]
+    fn live_preview_stays_visible_for_left_clicks_on_cards() {
+        assert_eq!(press_live_event(Some(PeekHit::Open(0)), false), None);
+        assert_eq!(
+            press_live_event(Some(PeekHit::Close(0)), false),
+            Some(LivePointerEvent::Hide)
+        );
+        assert_eq!(
+            press_live_event(Some(PeekHit::Open(0)), true),
+            Some(LivePointerEvent::Hide)
+        );
+        assert_eq!(press_live_event(None, false), None);
     }
 
     #[test]
