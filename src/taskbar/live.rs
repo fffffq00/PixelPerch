@@ -8,12 +8,12 @@ use windows::Win32::Graphics::Dwm::{
     DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, MonitorFromWindow,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetWindowPlacement, GetWindowRect, HWND_TOPMOST, IsIconic,
     LWA_ALPHA, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetLayeredWindowAttributes, SetWindowPos, WINDOWPLACEMENT, WINDOW_STYLE,
+    SetLayeredWindowAttributes, SetWindowPos, WINDOW_STYLE, WINDOWPLACEMENT,
     WPF_RESTORETOMAXIMIZED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -29,13 +29,45 @@ const NO_MOVE_OR_SIZE: windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_F
         SWP_NOMOVE.0 | SWP_NOSIZE.0 | SWP_NOACTIVATE.0,
     );
 
+struct WindowBounds {
+    bounds: RectI,
+    monitor: RectI,
+    minimized: Option<MinimizedPlacement>,
+}
+
+struct MinimizedPlacement {
+    normal: RectI,
+    work_area: RectI,
+    restore_to_maximized: bool,
+}
+
 struct Thumbnail(isize);
 
 impl Thumbnail {
     fn new(destination: HWND, source: HWND) -> Option<Self> {
-        let thumb = Self(unsafe { DwmRegisterThumbnail(destination, source) }.ok()?);
-        let size = unsafe { DwmQueryThumbnailSourceSize(thumb.0) }.ok()?;
-        (size.cx > 0 && size.cy > 0).then_some(thumb)
+        let handle = match unsafe { DwmRegisterThumbnail(destination, source) } {
+            Ok(handle) => handle,
+            Err(e) => {
+                log::debug(&format!("taskbar live thumbnail registration failed: {e}"));
+                return None;
+            }
+        };
+        let thumb = Self(handle);
+        let size = match unsafe { DwmQueryThumbnailSourceSize(thumb.0) } {
+            Ok(size) => size,
+            Err(e) => {
+                log::debug(&format!("taskbar live thumbnail size query failed: {e}"));
+                return None;
+            }
+        };
+        if size.cx <= 0 || size.cy <= 0 {
+            log::debug(&format!(
+                "taskbar live thumbnail has invalid source size: cx={}, cy={}",
+                size.cx, size.cy
+            ));
+            return None;
+        }
+        Some(thumb)
     }
 
     fn place(&self, width: i32, height: i32) -> Result<()> {
@@ -131,11 +163,25 @@ impl LivePreview {
 
     /// Shows `source` without changing the foreground window or taking input.
     pub fn show(&mut self, source: HWND, dock: HWND, popup: HWND) -> bool {
-        let Some((bounds, monitor)) = window_bounds(source) else {
+        let Some(window) = window_bounds(source) else {
             self.hide();
             return false;
         };
+        if let Some(minimized) = &window.minimized {
+            log::debug(&format!(
+                "taskbar minimized live preview: normal={:?}, monitor={:?}, work_area={:?}, bounds={:?}, restore_to_maximized={}",
+                minimized.normal,
+                window.monitor,
+                minimized.work_area,
+                window.bounds,
+                minimized.restore_to_maximized
+            ));
+        }
+        let (bounds, monitor) = (window.bounds, window.monitor);
         let Some(size) = valid_size(bounds) else {
+            log::debug(&format!(
+                "taskbar live preview has invalid bounds: {bounds:?}"
+            ));
             self.hide();
             return false;
         };
@@ -247,26 +293,53 @@ impl Drop for LivePreview {
 }
 
 /// The window frame and its monitor, both in screen pixels.
-fn window_bounds(hwnd: HWND) -> Option<(RectI, RectI)> {
-    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    if monitor.is_invalid() || !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
-        return None;
-    }
-    let screen = rect(info.rcMonitor);
-    let bounds = if unsafe { IsIconic(hwnd) }.as_bool() {
+fn window_bounds(hwnd: HWND) -> Option<WindowBounds> {
+    let iconic = unsafe { IsIconic(hwnd) }.as_bool();
+    let placement = if iconic {
         let mut placement = WINDOWPLACEMENT {
             length: size_of::<WINDOWPLACEMENT>() as u32,
             ..Default::default()
         };
-        unsafe { GetWindowPlacement(hwnd, &mut placement) }.ok()?;
+        if let Err(e) = unsafe { GetWindowPlacement(hwnd, &mut placement) } {
+            log::debug(&format!("taskbar live window placement failed: {e}"));
+            return None;
+        }
+        Some(placement)
+    } else {
+        None
+    };
+    let monitor = unsafe {
+        match placement.as_ref() {
+            Some(placement) => {
+                MonitorFromRect(&placement.rcNormalPosition, MONITOR_DEFAULTTONEAREST)
+            }
+            None => MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+        }
+    };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if monitor.is_invalid() {
+        log::debug("taskbar live preview could not find the window monitor");
+        return None;
+    }
+    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        log::debug("taskbar live preview could not read monitor information");
+        return None;
+    }
+    let screen = rect(info.rcMonitor);
+    let minimized = placement.map(|placement| MinimizedPlacement {
+        normal: rect(placement.rcNormalPosition),
+        work_area: rect(info.rcWork),
+        restore_to_maximized: placement.flags.contains(WPF_RESTORETOMAXIMIZED),
+    });
+    let bounds = if let Some(minimized) = &minimized {
         minimized_bounds(
-            rect(placement.rcNormalPosition),
-            rect(info.rcWork),
-            placement.flags.contains(WPF_RESTORETOMAXIMIZED),
+            minimized.normal,
+            screen,
+            minimized.work_area,
+            minimized.restore_to_maximized,
         )
     } else {
         let mut frame = RECT::default();
@@ -287,7 +360,11 @@ fn window_bounds(hwnd: HWND) -> Option<(RectI, RectI)> {
             rect(fallback)
         }
     };
-    valid_size(bounds).map(|_| (bounds, screen))
+    Some(WindowBounds {
+        bounds,
+        monitor: screen,
+        minimized,
+    })
 }
 
 fn rect(r: RECT) -> RectI {
@@ -304,15 +381,22 @@ fn valid_size(r: RectI) -> Option<(i32, i32)> {
     (width > 0 && height > 0).then_some((width, height))
 }
 
-fn minimized_bounds(normal: RectI, work_area: RectI, restore_to_maximized: bool) -> RectI {
+fn minimized_bounds(
+    normal: RectI,
+    monitor: RectI,
+    work_area: RectI,
+    restore_to_maximized: bool,
+) -> RectI {
     if restore_to_maximized {
         return work_area;
     }
+    let dx = work_area.left.saturating_sub(monitor.left);
+    let dy = work_area.top.saturating_sub(monitor.top);
     RectI {
-        left: work_area.left.saturating_add(normal.left),
-        top: work_area.top.saturating_add(normal.top),
-        right: work_area.left.saturating_add(normal.right),
-        bottom: work_area.top.saturating_add(normal.bottom),
+        left: normal.left.saturating_add(dx),
+        top: normal.top.saturating_add(dy),
+        right: normal.right.saturating_add(dx),
+        bottom: normal.bottom.saturating_add(dy),
     }
 }
 
@@ -321,21 +405,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn minimized_position_is_offset_from_the_monitor_work_area() {
-        let work_area = RectI { left: -1920, top: 40, right: -100, bottom: 1040 };
-        let normal = RectI { left: 20, top: 30, right: 1020, bottom: 830 };
-
+    fn a_left_monitor_offsets_only_its_top_taskbar() {
         assert_eq!(
-            minimized_bounds(normal, work_area, false),
-            RectI { left: -1900, top: 70, right: -900, bottom: 870 }
+            minimized_bounds(
+                RectI { left: -1820, top: 100, right: -820, bottom: 900 },
+                RectI { left: -1920, top: 0, right: 0, bottom: 1080 },
+                RectI { left: -1920, top: 40, right: 0, bottom: 1080 },
+                false,
+            ),
+            RectI { left: -1820, top: 140, right: -820, bottom: 940 }
+        );
+    }
+
+    #[test]
+    fn a_right_monitor_does_not_add_a_bottom_taskbar_offset() {
+        assert_eq!(
+            minimized_bounds(
+                RectI { left: 2020, top: 100, right: 3020, bottom: 900 },
+                RectI { left: 1920, top: 0, right: 3840, bottom: 1080 },
+                RectI { left: 1920, top: 0, right: 3840, bottom: 1040 },
+                false,
+            ),
+            RectI { left: 2020, top: 100, right: 3020, bottom: 900 }
         );
     }
 
     #[test]
     fn minimized_window_restores_to_the_work_area_when_maximized() {
+        let monitor = RectI { left: -1920, top: 0, right: 0, bottom: 1080 };
         let work_area = RectI { left: -1920, top: 40, right: -100, bottom: 1040 };
 
-        assert_eq!(minimized_bounds(RectI::default(), work_area, true), work_area);
+        assert_eq!(
+            minimized_bounds(RectI::default(), monitor, work_area, true),
+            work_area
+        );
     }
 
     #[test]
