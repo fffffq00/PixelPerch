@@ -1,0 +1,27 @@
+name: Windows x64 build
+
+on:
+  push:
+    branches: [ "tmp-build-test" ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Run tests
+        run: cargo test --target x86_64-pc-windows-msvc
+      - name: Build release executable
+        run: cargo build --release --target x86_64-pc-windows-msvc
+      - name: Upload executable
+        uses: actions/upload-artifact@v7
+        with:
+          name: pixelperch-windows-x64
+          path: target/x86_64-pc-windows-msvc/release/pixelperch.exe
+          if-no-files-found: error
