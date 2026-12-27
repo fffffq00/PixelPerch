@@ -17,9 +17,6 @@ const PEEK_MS: u32 = 120;
 /// Shows a full-size window picture only after the pointer rests on a card.
 pub(super) const TIMER_LIVE: usize = 20;
 const LIVE_MS: u32 = 130;
-/// Keeps the desktop covered briefly while the pointer crosses between cards.
-pub(super) const TIMER_LIVE_HIDE: usize = 21;
-const LIVE_HIDE_MS: u32 = 160;
 /// Waits on a button crossed on the way to the previews.
 pub(super) const TIMER_AIM: usize = 10;
 /// How long the pointer must stay on it for its previews to show.
@@ -38,8 +35,6 @@ enum LivePointerEvent {
 enum LiveTransition {
     HideImmediately,
     Idle,
-    StartHideGrace,
-    KeepHideGrace,
     Debounce(usize),
     Switch(usize),
     KeepShown,
@@ -49,7 +44,6 @@ fn live_transition(
     enabled: bool,
     active: bool,
     showing_target: bool,
-    hide_armed: bool,
     event: LivePointerEvent,
 ) -> LiveTransition {
     if !enabled {
@@ -57,8 +51,7 @@ fn live_transition(
     }
     match event {
         LivePointerEvent::Hide => LiveTransition::HideImmediately,
-        LivePointerEvent::Target(None) if active && hide_armed => LiveTransition::KeepHideGrace,
-        LivePointerEvent::Target(None) if active => LiveTransition::StartHideGrace,
+        LivePointerEvent::Target(None) if active => LiveTransition::KeepShown,
         LivePointerEvent::Target(None) => LiveTransition::Idle,
         LivePointerEvent::Target(Some(_)) if showing_target => LiveTransition::KeepShown,
         LivePointerEvent::Target(Some(index)) if active => LiveTransition::Switch(index),
@@ -73,10 +66,6 @@ fn live_preview_due(
     hovered: Option<usize>,
 ) -> Option<usize> {
     pending.filter(|index| enabled && pointer_inside && hovered == Some(*index))
-}
-
-fn hide_after_grace(enabled: bool, target: Option<usize>) -> bool {
-    !enabled || target.is_none()
 }
 
 /// Whether the pointer, moving `from` → `to` (screen px), is heading for
@@ -186,7 +175,6 @@ impl Host {
             unsafe {
                 let _ = KillTimer(Some(b.hwnd), TIMER_PEEK);
                 let _ = KillTimer(Some(b.hwnd), TIMER_LIVE);
-                let _ = KillTimer(Some(b.hwnd), TIMER_LIVE_HIDE);
             }
         }
     }
@@ -201,12 +189,10 @@ impl Host {
     pub(super) fn clear_live_preview(&mut self) {
         let Some(p) = &mut self.peek else { return };
         p.pending_live = None;
-        p.live_hide_armed = false;
         p.hide_live();
         if let Some(bar) = self.bars.get(p.bar) {
             unsafe {
                 let _ = KillTimer(Some(bar.hwnd), TIMER_LIVE);
-                let _ = KillTimer(Some(bar.hwnd), TIMER_LIVE_HIDE);
             }
         }
     }
@@ -281,6 +267,13 @@ impl Host {
     }
 
     pub(super) fn on_peek_timer(&mut self, i: usize) {
+        let outside_peek = self.peek.as_ref().is_some_and(|p| !pointer_in(p.rect));
+        let should_clear = self.peek.as_ref().is_some_and(|p| {
+            outside_peek && (p.live_active() || p.pending_live.is_some())
+        });
+        if should_clear {
+            self.clear_live_preview();
+        }
         if let Some(p) = &mut self.peek {
             p.away = if pointer_in(p.rect) || pointer_in(p.anchor) { 0 } else { p.away + 1 };
             if p.away < AWAY_LOOKS {
@@ -307,7 +300,7 @@ impl Host {
             .flatten();
         let Some(index) = live_preview_due(self.cfg.live_preview, Some(pending), pointer_inside, hovered) else {
             p.pending_live = None;
-            if !p.live_active() {
+            if !self.cfg.live_preview || !p.live_active() {
                 p.hide_live();
             }
             return;
@@ -315,32 +308,6 @@ impl Host {
         p.pending_live = None;
         if !p.live_shows(index) {
             p.show_live(index, self.bars[i].hwnd);
-        }
-    }
-
-    pub(super) fn on_peek_live_hide_timer(&mut self, i: usize) {
-        unsafe {
-            let _ = KillTimer(Some(self.bars[i].hwnd), TIMER_LIVE_HIDE);
-        }
-        let Some(p) = &mut self.peek else { return };
-        if !p.live_hide_armed {
-            return;
-        }
-        p.live_hide_armed = false;
-        let mut cursor = POINT::default();
-        let pointer_inside =
-            unsafe { GetCursorPos(&mut cursor) }.is_ok() && p.rect.contains(cursor.x, cursor.y);
-        let target = pointer_inside
-            .then(|| p.live_target(cursor.x - p.rect.left, cursor.y - p.rect.top))
-            .flatten();
-        if hide_after_grace(self.cfg.live_preview, target) {
-            p.pending_live = None;
-            p.hide_live();
-        } else if let Some(index) = target {
-            p.pending_live = None;
-            if !p.live_shows(index) {
-                p.show_live(index, self.bars[i].hwnd);
-            }
         }
     }
 
@@ -354,53 +321,24 @@ impl Host {
             self.cfg.live_preview,
             p.live_active(),
             index.is_some_and(|index| p.live_shows(index)),
-            p.live_hide_armed,
             event,
         );
         let hwnd = self.bars[bar].hwnd;
         match transition {
             LiveTransition::HideImmediately => {
                 p.pending_live = None;
-                p.live_hide_armed = false;
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_LIVE);
-                    let _ = KillTimer(Some(hwnd), TIMER_LIVE_HIDE);
                 }
                 p.hide_live();
             }
             LiveTransition::Idle => {
-                p.pending_live = None;
-                p.live_hide_armed = false;
-                unsafe {
-                    let _ = KillTimer(Some(hwnd), TIMER_LIVE);
-                    let _ = KillTimer(Some(hwnd), TIMER_LIVE_HIDE);
-                }
-            }
-            LiveTransition::StartHideGrace => {
-                p.pending_live = None;
-                unsafe {
-                    let _ = KillTimer(Some(hwnd), TIMER_LIVE);
-                }
-                if !p.live_hide_armed {
-                    if unsafe { SetTimer(Some(hwnd), TIMER_LIVE_HIDE, LIVE_HIDE_MS, None) } != 0 {
-                        p.live_hide_armed = true;
-                    } else {
-                        log::debug("taskbar live preview hide timer failed");
-                        p.hide_live();
-                    }
-                }
-            }
-            LiveTransition::KeepHideGrace => {
                 p.pending_live = None;
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_LIVE);
                 }
             }
             LiveTransition::Debounce(index) => {
-                p.live_hide_armed = false;
-                unsafe {
-                    let _ = KillTimer(Some(hwnd), TIMER_LIVE_HIDE);
-                }
                 if p.pending_live != Some(index) {
                     p.pending_live = Some(index);
                     unsafe {
@@ -410,19 +348,15 @@ impl Host {
             }
             LiveTransition::Switch(index) => {
                 p.pending_live = None;
-                p.live_hide_armed = false;
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_LIVE);
-                    let _ = KillTimer(Some(hwnd), TIMER_LIVE_HIDE);
                 }
                 p.show_live(index, hwnd);
             }
             LiveTransition::KeepShown => {
                 p.pending_live = None;
-                p.live_hide_armed = false;
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_LIVE);
-                    let _ = KillTimer(Some(hwnd), TIMER_LIVE_HIDE);
                 }
             }
         }
@@ -454,7 +388,15 @@ impl Host {
                 if redraw {
                     self.draw_peek(self.peek.as_ref()?);
                 }
-                let target = self.peek.as_ref()?.live_target(x, y);
+                let p = self.peek.as_ref()?;
+                let target = if p.live_active() {
+                    match p.hit(x, y) {
+                        Some(PeekHit::Open(index)) => Some(index),
+                        _ => None,
+                    }
+                } else {
+                    p.live_target(x, y)
+                };
                 live_change = Some(LivePointerEvent::Target(target));
             }
             WM_MOUSELEAVE => {
@@ -538,52 +480,37 @@ mod tests {
     }
 
     #[test]
-    fn live_preview_transitions_debounce_only_the_first_card() {
+    fn live_preview_transitions_debounce_first_card_and_switch_when_active() {
         assert_eq!(
-            live_transition(true, false, false, false, LivePointerEvent::Target(Some(0))),
+            live_transition(true, false, false, LivePointerEvent::Target(Some(0))),
             LiveTransition::Debounce(0)
         );
         assert_eq!(
-            live_transition(true, true, false, false, LivePointerEvent::Target(Some(1))),
+            live_transition(true, true, false, LivePointerEvent::Target(Some(1))),
             LiveTransition::Switch(1)
         );
     }
 
     #[test]
-    fn live_preview_transitions_keep_or_switch_across_the_hide_grace() {
+    fn live_preview_stays_shown_when_active_without_a_picture_target() {
         assert_eq!(
-            live_transition(true, true, false, false, LivePointerEvent::Target(None)),
-            LiveTransition::StartHideGrace
-        );
-        assert_eq!(
-            live_transition(true, true, false, true, LivePointerEvent::Target(None)),
-            LiveTransition::KeepHideGrace
-        );
-        assert_eq!(
-            live_transition(true, true, true, true, LivePointerEvent::Target(Some(0))),
+            live_transition(true, true, false, LivePointerEvent::Target(None)),
             LiveTransition::KeepShown
         );
         assert_eq!(
-            live_transition(true, true, false, true, LivePointerEvent::Target(Some(1))),
-            LiveTransition::Switch(1)
+            live_transition(true, false, false, LivePointerEvent::Target(None)),
+            LiveTransition::Idle
         );
     }
 
     #[test]
-    fn live_preview_hides_after_grace_only_when_no_card_is_hovered() {
-        assert!(hide_after_grace(true, None));
-        assert!(!hide_after_grace(true, Some(1)));
-        assert!(hide_after_grace(false, Some(1)));
-    }
-
-    #[test]
-    fn live_preview_hides_immediately_on_click_leave_or_disable() {
+    fn live_preview_hides_immediately_on_leave_or_disable() {
         assert_eq!(
-            live_transition(true, true, false, true, LivePointerEvent::Hide),
+            live_transition(true, true, false, LivePointerEvent::Hide),
             LiveTransition::HideImmediately
         );
         assert_eq!(
-            live_transition(false, true, false, true, LivePointerEvent::Target(Some(1))),
+            live_transition(false, true, false, LivePointerEvent::Target(Some(1))),
             LiveTransition::HideImmediately
         );
     }

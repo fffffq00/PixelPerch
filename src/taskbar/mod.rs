@@ -1435,7 +1435,6 @@ impl Host {
         match msg {
             WM_TIMER if wp.0 == peekbar::TIMER_PEEK => self.on_peek_timer(i),
             WM_TIMER if wp.0 == peekbar::TIMER_LIVE => self.on_peek_live_timer(i),
-            WM_TIMER if wp.0 == peekbar::TIMER_LIVE_HIDE => self.on_peek_live_hide_timer(i),
             WM_TIMER if wp.0 == peekbar::TIMER_AIM => self.on_aim_timer(i),
             WM_TIMER if wp.0 == TIMER_LENS => self.on_lens_timer(i),
             WM_APP_NUMBER => self.on_number(wp.0, lp.0 != 0),
@@ -1764,7 +1763,7 @@ mod tests {
 
     #[test]
     fn the_dock_timers_never_share_an_id() {
-        let ids = [TIMER_CLOCK, TIMER_FADE, TIMER_EXPLORER, TIMER_LENS, TIMER_LOOK, TIMER_SPACE, TIMER_DEAD, TIMER_LANG, TIMER_NET, TIMER_LANG_WATCH, TIMER_NET_LIVE, TIMER_TRAY_MENU, TIMER_RAISE, TIMER_BIN, peekbar::TIMER_PEEK, peekbar::TIMER_LIVE, peekbar::TIMER_LIVE_HIDE, peekbar::TIMER_AIM, tuck::TIMER_EDGE, tuck::TIMER_AWAY];
+        let ids = [TIMER_CLOCK, TIMER_FADE, TIMER_EXPLORER, TIMER_LENS, TIMER_LOOK, TIMER_SPACE, TIMER_DEAD, TIMER_LANG, TIMER_NET, TIMER_LANG_WATCH, TIMER_NET_LIVE, TIMER_TRAY_MENU, TIMER_RAISE, TIMER_BIN, peekbar::TIMER_PEEK, peekbar::TIMER_LIVE, peekbar::TIMER_AIM, tuck::TIMER_EDGE, tuck::TIMER_AWAY];
         let mut seen = std::collections::HashSet::new();
         assert!(ids.iter().all(|i| seen.insert(*i)), "{ids:?}");
         // Win+Space changes it without a reliable word from Windows (#37),

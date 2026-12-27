@@ -192,8 +192,6 @@ pub struct Peek {
     pub tracking: bool,
     /// The thumbnail currently under the pointer, while its debounce runs.
     pub pending_live: Option<usize>,
-    /// Whether the gap hide timer is already running.
-    pub live_hide_armed: bool,
     /// Looks in a row that found the pointer elsewhere.
     pub away: u32,
     cards: Vec<Card>,
@@ -258,7 +256,6 @@ impl Peek {
             failed_close: None,
             tracking: false,
             pending_live: None,
-            live_hide_armed: false,
             away: 0,
             cards,
             visual,
